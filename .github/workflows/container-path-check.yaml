@@ -1,0 +1,39 @@
+name: container path check
+on:
+  push:
+    branches: [container-path-check]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [venv, login, default]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install -q -e ".[docker]"
+      - name: Image
+        run: |
+          if [ "${{ matrix.image }}" = default ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+            IMAGE=$(python -c "from kubeflow.trainer.constants import constants as c; print(c.DEFAULT_FRAMEWORK_IMAGES['torch'])")
+            docker pull -q "$IMAGE"
+          else
+            IMAGE=check-${{ matrix.image }}
+            docker build -q -t "$IMAGE" ci_check/${{ matrix.image }}
+          fi
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker run --rm "$IMAGE" bash -c 'echo "bash -c:  $(command -v torchrun || echo no torchrun) $(command -v python)"'
+          docker run --rm "$IMAGE" bash -lc 'echo "bash -lc: $(command -v torchrun || echo no torchrun) $(command -v python)"'
+      - name: Before (main)
+        run: python ci_check/check.py "$IMAGE" 1,2
+      - name: After (bash -c)
+        if: always()
+        run: |
+          sed -i 's/"-lc"/"-c"/' kubeflow/trainer/backends/container/backend.py
+          git diff --stat
+          python ci_check/check.py "$IMAGE" 1,2
