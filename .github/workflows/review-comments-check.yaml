@@ -1,0 +1,72 @@
+name: review comments check
+on:
+  push:
+    branches: [review-comments-check]
+env:
+  F: kubeflow/trainer/backends/container/backend.py
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ["python:3.12-slim-bookworm", "ubuntu:24.04"]
+        kind: [nopip, syssite]
+    env:
+      KIND: ${{ matrix.kind }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install -q -e ".[docker]"
+      - run: docker build -q -t img --build-arg BASE=${{ matrix.base }} --build-arg KIND=$KIND ci_check
+      - name: Shells
+        run: |
+          for f in -c -lc; do docker run --rm img bash $f "echo bash $f: python=\$(command -v python) pip=\$(command -v pip) torchrun=\$(command -v torchrun)"; done
+          [ "$KIND" = nopip ] || docker run --rm img bash -c 'printf "import sys, six; print(\"python -m torch.distributed.run:\", sys.executable)" > /tmp/t.py; python -m torch.distributed.run --nproc_per_node=1 /tmp/t.py'
+      - name: 1 main
+        if: always()
+        run: git show 170a93601b376cf6ba9d56492e069673de45b4f1:$F > $F && python ci_check/check.py img $KIND
+      - name: 2 PR
+        if: always()
+        run: git show 9871c5a32af1c645913be1b6db7f2fc54dc32f6b:$F > $F && python ci_check/check.py img $KIND
+      - name: 3 PR with python -m pip list
+        if: always()
+        run: git show 7257f88b9772a58db0e58a431c400823ed4d53ff:$F > $F && python ci_check/check.py img $KIND
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11"]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: pip-list-candidate
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: make verify
+      - name: New assertion against the PR's backend.py (must fail)
+        run: |
+          git show HEAD~1:$F > $F
+          if uv run pytest -q kubeflow/trainer/backends/container/backend_test.py -k test_get_runtime_packages; then exit 1; fi
+          git checkout -q -- .
+      - run: make test-python
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: pip-list-candidate
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: pre-commit/action@v3.0.1
+        with:
+          extra_args: --all-files
